@@ -1,0 +1,47 @@
+version: '3.8'
+
+services:
+  # Metadata Database for VaultFlow
+  postgres-meta:
+    image: postgres:15-alpine
+    container_name: vaultflow-postgres-meta
+    environment:
+      POSTGRES_DB: vaultflow
+      POSTGRES_USER: vaultflow_user
+      POSTGRES_PASSWORD: vaultflow_pass
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_meta_data:/var/lib/postgresql/data
+
+  # Test database that we will run backups against
+  postgres-test:
+    image: postgres:15-alpine
+    container_name: vaultflow-postgres-test
+    environment:
+      POSTGRES_DB: test_db
+      POSTGRES_USER: test_user
+      POSTGRES_PASSWORD: test_pass
+    ports:
+      - "5433:5432"
+    volumes:
+      - pg_test_data:/var/lib/postgresql/data
+
+  # MinIO storage for database backup files
+  minio:
+    image: minio/minio:latest
+    container_name: vaultflow-minio
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    command: server /data --console-address ":9001"
+
+volumes:
+  pg_meta_data:
+  pg_test_data:
+  minio_data:
