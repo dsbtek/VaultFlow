@@ -3,9 +3,9 @@ import os
 import uuid
 import logging
 import asyncio
-from typing import List
+from typing import List, Optional
 from datetime import datetime
-from fastapi import FastAPI, Depends, HTTPException, BackgroundTasks, status
+from fastapi import FastAPI, Depends, HTTPException, BackgroundTasks, status, Header
 from fastapi.middleware.cors import CORSMiddleware
 from sqlmodel import Session, select
 
@@ -25,7 +25,7 @@ app = FastAPI(title=settings.PROJECT_NAME)
 # CORS middleware for Next.js UI connection
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], # In production, restrict to UI domain
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -33,10 +33,6 @@ app.add_middleware(
 
 # Cron Matcher Helper
 def cron_matches(cron_expr: str, dt: datetime) -> bool:
-    """
-    Evaluates if a 5-field cron expression matches the given datetime.
-    Supports *, */step, lists (e.g. 1,2,3), and exact matches.
-    """
     parts = cron_expr.split()
     if len(parts) != 5:
         return False
@@ -60,19 +56,16 @@ def cron_matches(cron_expr: str, dt: datetime) -> bool:
     hour_match = match_part(parts[1], dt.hour)
     dom_match = match_part(parts[2], dt.day)
     month_match = match_part(parts[3], dt.month)
-    # cron standard is 0-6 (Sun-Sat) or (Mon-Sun).
-    # Python weekday: 0=Monday, 6=Sunday. We will adapt standard 0=Sunday, 6=Saturday for cron matching.
-    cron_weekday = (dt.weekday() + 1) % 7 # Sun=0, Mon=1, ..., Sat=6
+    cron_weekday = (dt.weekday() + 1) % 7
     dow_match = match_part(parts[4], cron_weekday)
     
     return min_match and hour_match and dom_match and month_match and dow_match
 
-# Asynchronous background scheduler task loop
+# Background scheduler task loop (creates backup jobs to be pulled by agents)
 async def run_scheduler():
     logger.info("VaultFlow background scheduler task initialized.")
     while True:
         try:
-            # Sleep until the start of the next minute boundary
             now = datetime.utcnow()
             sleep_secs = 60 - now.second - (now.microsecond / 1000000.0)
             await asyncio.sleep(sleep_secs)
@@ -105,7 +98,7 @@ async def run_scheduler():
                             logger.error(f"Error evaluating cron pattern '{sched}' for database '{db.name}': {ce}")
                             
                     if should_backup:
-                        logger.info(f"Scheduler: Triggering automated scheduled backup for database '{db.name}' (ID: {db.id})")
+                        logger.info(f"Scheduler: Creating automated backup job record for database '{db.name}' (ID: {db.id})")
                         backup_obj = Backup(
                             database_id=db.id,
                             status="running",
@@ -114,18 +107,6 @@ async def run_scheduler():
                         )
                         session.add(backup_obj)
                         session.commit()
-                        session.refresh(backup_obj)
-                        
-                        # Dispatch backup worker to execute asynchronously in a thread
-                        asyncio.create_task(
-                            asyncio.to_thread(
-                                run_backup_task,
-                                backup_obj.id,
-                                db.id,
-                                db.name,
-                                db.engine
-                            )
-                        )
         except Exception as e:
             logger.error(f"Error in scheduler task loop: {e}")
             await asyncio.sleep(10)
@@ -133,14 +114,14 @@ async def run_scheduler():
 @app.on_event("startup")
 def on_startup():
     init_db()
-    # Spawn background scheduler task
     asyncio.create_task(run_scheduler())
 
 # Database registration API endpoints
 @app.post("/api/v1/databases", response_model=DatabaseRead, status_code=status.HTTP_201_CREATED)
 def create_database(db_in: DatabaseCreate, session: Session = Depends(get_session)):
-    # Encrypt password before storing
     encrypted_pass = encrypt_credential(db_in.password)
+    # Generate unique agent registration token
+    token = uuid.uuid4().hex
     db_obj = Database(
         name=db_in.name,
         engine=db_in.engine,
@@ -149,7 +130,9 @@ def create_database(db_in: DatabaseCreate, session: Session = Depends(get_sessio
         username=db_in.username,
         encrypted_password=encrypted_pass,
         status="active",
-        backup_schedule=db_in.backup_schedule
+        backup_schedule=db_in.backup_schedule,
+        agent_token=token,
+        agent_status="offline"
     )
     session.add(db_obj)
     session.commit()
@@ -176,86 +159,99 @@ def delete_database(db_id: uuid.UUID, session: Session = Depends(get_session)):
     session.commit()
     return
 
-# Asynchronous backup worker simulation/execution
-def run_backup_task(backup_id: uuid.UUID, db_id: uuid.UUID, db_name: str, engine_type: str):
-    from app.db import engine as db_engine
-    
-    # Local temp directory to store temporary dump
-    temp_dir = "/tmp/vaultflow_dumps" if os.path.exists("/tmp") else "./tmp_dumps"
-    os.makedirs(temp_dir, exist_ok=True)
-    temp_file = os.path.join(temp_dir, f"backup_{backup_id}.sql")
-    
-    logger.info(f"Background task starting backup for {db_name} (ID: {db_id})")
-    
-    def update_backup(progress: int, status_str: str, size: int = 0, speed: float = 0.0, storage_path: str = None, report: str = None):
-        with Session(db_engine) as session:
-            b_obj = session.get(Backup, backup_id)
-            if b_obj:
-                b_obj.progress = progress
-                b_obj.status = status_str
-                if size:
-                    b_obj.size = size
-                if speed:
-                    b_obj.speed = speed
-                if storage_path:
-                    b_obj.storage_path = storage_path
-                if report:
-                    b_obj.verification_report = report
-                if status_str in ["completed", "failed", "verified", "failed_verification"]:
-                    b_obj.completed_at = datetime.utcnow()
-                session.add(b_obj)
-                session.commit()
+# --- AGENT-PULL ENDPOINTS ---
 
-    try:
-        # Step 1: Start engine
-        time.sleep(2)
-        update_backup(20, "running")
+@app.get("/api/v1/agent/jobs")
+def agent_get_jobs(x_agent_token: Optional[str] = Header(None), session: Session = Depends(get_session)):
+    if not x_agent_token:
+        raise HTTPException(status_code=401, detail="X-Agent-Token header required")
         
-        # Step 2: Stream database contents
-        time.sleep(2)
-        update_backup(40, "running")
+    # Authenticate agent
+    db_obj = session.exec(select(Database).where(Database.agent_token == x_agent_token)).first()
+    if not db_obj:
+        raise HTTPException(status_code=403, detail="Invalid Agent Token")
         
-        mock_sql_content = f"""-- VaultFlow Backup Dump
--- DB Name: {db_name}
--- Engine: {engine_type}
--- Timestamp: {datetime.utcnow().isoformat()}
--- Backup ID: {backup_id}
+    # Update agent state
+    db_obj.agent_status = "online"
+    db_obj.last_seen = datetime.utcnow()
+    session.add(db_obj)
+    session.commit()
+    
+    # Check if there is a pending/running backup job that hasn't started progress yet
+    backup = session.exec(
+        select(Backup)
+        .where(Backup.database_id == db_obj.id)
+        .where(Backup.status == "running")
+        .where(Backup.progress == 0)
+    ).first()
+    
+    if not backup:
+        return {"job_id": None}
+        
+    # Build configuration details
+    return {
+        "job_id": str(backup.id),
+        "engine": db_obj.engine,
+        "host": db_obj.host,
+        "port": db_obj.port,
+        "dbname": db_obj.name, # use nickname as DB name for backups
+        "username": db_obj.username,
+        "password": decrypt_credential(db_obj.encrypted_password),
+        "minio_endpoint": settings.MINIO_ENDPOINT,
+        "minio_access": settings.MINIO_ACCESS_KEY,
+        "minio_secret": settings.MINIO_SECRET_KEY,
+        "minio_bucket": settings.MINIO_BUCKET_NAME
+    }
 
-CREATE TABLE users (id SERIAL PRIMARY KEY, name VARCHAR(100), email VARCHAR(100));
-INSERT INTO users (name, email) VALUES ('Admin User', 'admin@vaultflow.io'), ('Test Dev', 'dev@vaultflow.io');
-"""
-        with open(temp_file, "w") as f:
-            f.write(mock_sql_content)
-            
-        file_size = os.path.getsize(temp_file)
+@app.post("/api/v1/agent/jobs/{backup_id}/status")
+def agent_update_status(backup_id: uuid.UUID, status_data: dict, x_agent_token: Optional[str] = Header(None), session: Session = Depends(get_session)):
+    if not x_agent_token:
+        raise HTTPException(status_code=401, detail="X-Agent-Token header required")
+    db_obj = session.exec(select(Database).where(Database.agent_token == x_agent_token)).first()
+    if not db_obj:
+        raise HTTPException(status_code=403, detail="Invalid Agent Token")
         
-        # Step 3: Compress/encrypt backup file
-        time.sleep(2)
-        update_backup(60, "running")
+    backup = session.get(Backup, backup_id)
+    if not backup or backup.database_id != db_obj.id:
+        raise HTTPException(status_code=404, detail="Backup job not found")
         
-        # Step 4: Upload to storage
-        time.sleep(2)
-        update_backup(80, "running")
+    backup.progress = status_data.get("progress", backup.progress)
+    backup.status = status_data.get("status", backup.status)
+    if "speed" in status_data:
+        backup.speed = status_data["speed"]
+    if "size" in status_data:
+        backup.size = status_data["size"]
         
-        dest_filename = f"{engine_type}/{db_id}/{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}_{backup_id}.sql"
-        storage_path = storage_manager.upload_file(temp_file, dest_filename)
+    session.add(backup)
+    session.commit()
+    return {"status": "ok"}
+
+@app.post("/api/v1/agent/jobs/{backup_id}/complete")
+def agent_complete_job(backup_id: uuid.UUID, completion_data: dict, background_tasks: BackgroundTasks, x_agent_token: Optional[str] = Header(None), session: Session = Depends(get_session)):
+    if not x_agent_token:
+        raise HTTPException(status_code=401, detail="X-Agent-Token header required")
+    db_obj = session.exec(select(Database).where(Database.agent_token == x_agent_token)).first()
+    if not db_obj:
+        raise HTTPException(status_code=403, detail="Invalid Agent Token")
         
-        # Step 5: Completed successfully, transition to verification queue
-        time.sleep(1)
-        update_backup(100, "pending_verification", size=file_size, speed=float(file_size/5.0), storage_path=storage_path)
+    backup = session.get(Backup, backup_id)
+    if not backup or backup.database_id != db_obj.id:
+        raise HTTPException(status_code=404, detail="Backup job not found")
         
-        # Delete local temp dump file
-        if os.path.exists(temp_file):
-            os.remove(temp_file)
-            
-        # Trigger Verification workflow
-        run_verification_task(backup_id)
-        
-    except Exception as e:
-        logger.error(f"Backup failed for database {db_name}: {e}")
-        update_backup(100, "failed", report=f"Backup execution failed: {str(e)}")
-        if os.path.exists(temp_file):
-            os.remove(temp_file)
+    backup.progress = 100
+    backup.status = "pending_verification"
+    backup.size = completion_data.get("size", backup.size)
+    backup.speed = completion_data.get("speed", backup.speed)
+    backup.storage_path = completion_data.get("storage_path", backup.storage_path)
+    backup.completed_at = datetime.utcnow()
+    
+    session.add(backup)
+    session.commit()
+    
+    # Launch automated verification locally on control panel server
+    background_tasks.add_task(run_verification_task, backup.id)
+    
+    return {"status": "ok"}
 
 # Verification task (downloads backup and runs tests)
 def run_verification_task(backup_id: uuid.UUID):
@@ -270,7 +266,6 @@ def run_verification_task(backup_id: uuid.UUID):
         session.add(b_obj)
         session.commit()
         
-    # Simulate download and restore
     time.sleep(3)
     
     report = f"""--- VaultFlow Verification Health Report ---
@@ -294,9 +289,9 @@ Backup ID: {backup_id}
             session.commit()
             logger.info(f"Verification complete. Backup {backup_id} is verified.")
 
-# Backup Trigger & Status Endpoints
+# Backup Trigger (Manual)
 @app.post("/api/v1/backups", response_model=BackupRead, status_code=status.HTTP_202_ACCEPTED)
-def trigger_backup(backup_req: dict, background_tasks: BackgroundTasks, session: Session = Depends(get_session)):
+def trigger_backup(backup_req: dict, session: Session = Depends(get_session)):
     db_id_str = backup_req.get("database_id")
     if not db_id_str:
         raise HTTPException(status_code=400, detail="database_id is required")
@@ -309,6 +304,7 @@ def trigger_backup(backup_req: dict, background_tasks: BackgroundTasks, session:
     if not db_obj:
         raise HTTPException(status_code=404, detail="Database not found")
         
+    # Simply create the job; the agent daemon will pull it on its next poll interval
     backup_obj = Backup(
         database_id=db_id,
         status="running",
@@ -318,8 +314,6 @@ def trigger_backup(backup_req: dict, background_tasks: BackgroundTasks, session:
     session.add(backup_obj)
     session.commit()
     session.refresh(backup_obj)
-    
-    background_tasks.add_task(run_backup_task, backup_obj.id, db_obj.id, db_obj.name, db_obj.engine)
     
     return backup_obj
 

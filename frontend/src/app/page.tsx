@@ -438,9 +438,13 @@ export default function Dashboard() {
                               <td className="py-4 text-zinc-400 font-mono text-xs">{db.host}:{db.port}</td>
                               <td className="py-4 text-zinc-300 font-mono text-xs capitalize">{db.backup_schedule.replace("_", " ")}</td>
                               <td className="py-4">
-                                <span className="inline-flex items-center space-x-1.5 text-xs text-teal-400 font-semibold">
-                                  <span className="h-2 w-2 rounded-full bg-teal-400 animate-ping" />
-                                  <span>Active</span>
+                                <span className={`inline-flex items-center space-x-1.5 text-xs font-semibold ${
+                                  db.agent_status === "online" ? "text-teal-400" : "text-zinc-500"
+                                }`}>
+                                  <span className={`h-2 w-2 rounded-full ${
+                                    db.agent_status === "online" ? "bg-teal-400 animate-ping" : "bg-zinc-650"
+                                  }`} />
+                                  <span>{db.agent_status === "online" ? "Online" : "Offline"}</span>
                                 </span>
                               </td>
                               <td className="py-4 text-right">
@@ -611,9 +615,13 @@ export default function Dashboard() {
                     <div className="space-y-4">
                       <div className="flex items-center justify-between">
                         <span className="text-xs bg-zinc-800 px-2.5 py-1 rounded-full text-zinc-300 font-mono font-bold uppercase">{db.engine}</span>
-                        <span className="inline-flex items-center text-xs text-teal-400 font-semibold">
-                          <span className="h-1.5 w-1.5 rounded-full bg-teal-400 mr-1.5" />
-                          <span>Connected</span>
+                        <span className={`inline-flex items-center text-xs font-semibold ${
+                          db.agent_status === "online" ? "text-teal-400" : "text-zinc-500"
+                        }`}>
+                          <span className={`h-1.5 w-1.5 rounded-full mr-1.5 ${
+                            db.agent_status === "online" ? "bg-teal-400 animate-pulse" : "bg-zinc-600"
+                          }`} />
+                          <span>{db.agent_status === "online" ? "Agent Online" : "Agent Offline"}</span>
                         </span>
                       </div>
                       <div>
@@ -622,6 +630,23 @@ export default function Dashboard() {
                         <div className="flex items-center space-x-2 mt-3">
                           <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">Schedule:</span>
                           <span className="text-[10px] font-mono font-semibold px-2 py-0.5 bg-indigo-500/10 text-indigo-400 border border-indigo-500/10 rounded-md capitalize">{db.backup_schedule.replace("_", " ")}</span>
+                        </div>
+                        <div className="mt-4 p-3 bg-zinc-950/80 border border-zinc-850/50 rounded-xl space-y-2">
+                          <div className="flex justify-between items-center">
+                            <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-wider">Agent Daemon Start Command</span>
+                            <button
+                              onClick={() => {
+                                navigator.clipboard.writeText(`python3 agent/backup_agent.py --agent-token ${db.agent_token} --server-url http://localhost:8000`);
+                                alert("Command copied to clipboard!");
+                              }}
+                              className="text-[10px] text-indigo-400 hover:text-indigo-300 font-semibold"
+                            >
+                              Copy
+                            </button>
+                          </div>
+                          <code className="block text-[10px] font-mono bg-zinc-950 p-2 rounded text-zinc-400 overflow-x-auto select-all leading-relaxed whitespace-nowrap">
+                            python3 agent/backup_agent.py --agent-token {db.agent_token} --server-url http://localhost:8000
+                          </code>
                         </div>
                       </div>
                     </div>

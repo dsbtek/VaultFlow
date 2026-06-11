@@ -11,6 +11,10 @@ class DatabaseBase(SQLModel):
     username: str
     status: str = Field(default="active")  # "active", "inactive"
     backup_schedule: str = Field(default="manual")  # "manual", "every_minute", "hourly", "daily", "weekly" or custom cron
+    agent_token: Optional[str] = Field(default=None)
+    agent_status: str = Field(default="offline")
+    last_seen: Optional[datetime] = None
+
 
 
 class Database(DatabaseBase, table=True):
