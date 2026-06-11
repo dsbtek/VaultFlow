@@ -52,7 +52,13 @@ export default function Dashboard() {
     port: 5432,
     username: "postgres",
     password: "",
+    backup_schedule: "manual",
   });
+
+  const [scheduleTime, setScheduleTime] = useState("02:00");
+  const [scheduleDayOfWeek, setScheduleDayOfWeek] = useState("0"); // 0 = Sunday
+
+
 
   // Selected backup for verification report modal
   const [selectedBackup, setSelectedBackup] = useState<Backup | null>(null);
@@ -114,11 +120,29 @@ export default function Dashboard() {
   const handleAddDatabase = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSubmittingDb(true);
+
+    let cronExpr = "manual";
+    if (newDb.backup_schedule === "every_minute") {
+      cronExpr = "every_minute";
+    } else if (newDb.backup_schedule === "hourly") {
+      cronExpr = "0 * * * *";
+    } else if (newDb.backup_schedule === "daily") {
+      const [hour, min] = scheduleTime.split(":");
+      cronExpr = `${parseInt(min)} ${parseInt(hour)} * * *`;
+    } else if (newDb.backup_schedule === "weekly") {
+      const [hour, min] = scheduleTime.split(":");
+      cronExpr = `${parseInt(min)} ${parseInt(hour)} * * ${scheduleDayOfWeek}`;
+    }
+
+    const payload = {
+      ...newDb,
+      backup_schedule: cronExpr
+    };
     try {
       const res = await fetch(`${API_URL}/api/v1/databases`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(newDb),
+        body: JSON.stringify(payload),
       });
       if (res.ok) {
         // Reset form
@@ -129,8 +153,13 @@ export default function Dashboard() {
           port: 5432,
           username: "postgres",
           password: "",
+          backup_schedule: "manual",
         });
+        setScheduleTime("02:00");
+        setScheduleDayOfWeek("0");
         addDbDialogRef.current?.close();
+
+
         fetchData();
       } else {
         const data = await res.json();
@@ -394,6 +423,7 @@ export default function Dashboard() {
                             <th className="pb-3">Name</th>
                             <th className="pb-3">Engine</th>
                             <th className="pb-3">Host & Port</th>
+                            <th className="pb-3">Backup Schedule</th>
                             <th className="pb-3">Status</th>
                             <th className="pb-3 text-right">Actions</th>
                           </tr>
@@ -406,6 +436,7 @@ export default function Dashboard() {
                                 <span className="text-xs bg-zinc-800 px-2 py-1 rounded text-zinc-300 font-mono font-semibold uppercase">{db.engine}</span>
                               </td>
                               <td className="py-4 text-zinc-400 font-mono text-xs">{db.host}:{db.port}</td>
+                              <td className="py-4 text-zinc-300 font-mono text-xs capitalize">{db.backup_schedule.replace("_", " ")}</td>
                               <td className="py-4">
                                 <span className="inline-flex items-center space-x-1.5 text-xs text-teal-400 font-semibold">
                                   <span className="h-2 w-2 rounded-full bg-teal-400 animate-ping" />
@@ -588,6 +619,10 @@ export default function Dashboard() {
                       <div>
                         <h4 className="text-lg font-bold text-white">{db.name}</h4>
                         <p className="text-xs text-zinc-400 font-mono mt-1">{db.host}:{db.port}</p>
+                        <div className="flex items-center space-x-2 mt-3">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">Schedule:</span>
+                          <span className="text-[10px] font-mono font-semibold px-2 py-0.5 bg-indigo-500/10 text-indigo-400 border border-indigo-500/10 rounded-md capitalize">{db.backup_schedule.replace("_", " ")}</span>
+                        </div>
                       </div>
                     </div>
 
@@ -836,6 +871,54 @@ export default function Dashboard() {
               />
             </div>
           </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-zinc-400 mb-1.5">Backup Schedule</label>
+              <select
+                value={newDb.backup_schedule}
+                onChange={(e) => setNewDb({ ...newDb, backup_schedule: e.target.value })}
+                className="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-2.5 text-zinc-200 focus:outline-none focus:border-indigo-500 transition"
+              >
+                <option value="manual">Manual</option>
+                <option value="every_minute">Every Minute (Test)</option>
+                <option value="hourly">Hourly</option>
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly</option>
+              </select>
+            </div>
+            {(newDb.backup_schedule === "daily" || newDb.backup_schedule === "weekly") && (
+              <div>
+                <label className="block text-xs font-semibold text-zinc-400 mb-1.5">Preferred Run Time</label>
+                <input
+                  type="time"
+                  required
+                  value={scheduleTime}
+                  onChange={(e) => setScheduleTime(e.target.value)}
+                  className="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-2.5 text-zinc-200 focus:outline-none focus:border-indigo-500 transition font-mono text-sm"
+                />
+              </div>
+            )}
+          </div>
+
+          {newDb.backup_schedule === "weekly" && (
+            <div>
+              <label className="block text-xs font-semibold text-zinc-400 mb-1.5">Day of the Week</label>
+              <select
+                value={scheduleDayOfWeek}
+                onChange={(e) => setScheduleDayOfWeek(e.target.value)}
+                className="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-2.5 text-zinc-200 focus:outline-none focus:border-indigo-500 transition"
+              >
+                <option value="0">Sunday</option>
+                <option value="1">Monday</option>
+                <option value="2">Tuesday</option>
+                <option value="3">Wednesday</option>
+                <option value="4">Thursday</option>
+                <option value="5">Friday</option>
+                <option value="6">Saturday</option>
+              </select>
+            </div>
+          )}
 
           <div className="pt-4 flex space-x-3">
             <button

@@ -10,6 +10,8 @@ class DatabaseBase(SQLModel):
     port: int
     username: str
     status: str = Field(default="active")  # "active", "inactive"
+    backup_schedule: str = Field(default="manual")  # "manual", "every_minute", "hourly", "daily", "weekly" or custom cron
+
 
 class Database(DatabaseBase, table=True):
     id: Optional[uuid.UUID] = Field(default_factory=uuid.uuid4, primary_key=True, index=True, nullable=False)
